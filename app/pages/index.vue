@@ -194,7 +194,7 @@ const ago = (iso: string) => {
       <section class="mt-10">
         <div class="flex items-baseline justify-between">
           <h3 class="font-semibold">En vivo</h3>
-          <span class="text-xs text-white/50"><span class="mr-1 inline-block h-2 w-2 animate-pulse rounded-full bg-green-400" />{{ total }} explicaciones</span>
+          <span class="text-xs text-white/50"><span class="mr-1 inline-block h-2 w-2 animate-pulse rounded-full bg-green-400" />{{ total }} {{ total === 1 ? 'explicación' : 'explicaciones' }}</span>
         </div>
         <ul class="mt-3 space-y-2">
           <li v-for="g in items" :key="g.id">
