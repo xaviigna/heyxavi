@@ -10,6 +10,7 @@ const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
 if (!OPENAI_API_KEY || !OPENAI_MODEL) throw new Error('OPENAI_API_KEY and OPENAI_MODEL secrets are required')
 
 const MAX_NEW_PER_HOUR = 20
+const PROMPT_VERSION = 'v2' // bump when the scene prompt changes so old cached scenes are not reused
 const cors = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -67,7 +68,7 @@ Deno.serve(async (req) => {
   const context = typeof payload.context === 'string' ? payload.context.trim().slice(0, 200) : null
   if (question.length < 3 || question.length > 200) return json({ error: 'Question must be 3-200 characters' }, 400)
 
-  const qNorm = normalize(context ? `${question} | ${context}` : question)
+  const qNorm = PROMPT_VERSION + ':' + normalize(context ? `${question} | ${context}` : question)
 
   const { data: cached } = await admin.from('explanations')
     .select('id, question, title, scene, views, created_at').eq('q_norm', qNorm).maybeSingle()

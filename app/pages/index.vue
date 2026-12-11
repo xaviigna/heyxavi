@@ -155,7 +155,7 @@ function replay() { unlockAudio(); step.value = 0; playing.value = true; playSte
 
 function onPart(name: string) {
   if (!current.value) return
-  ask(`¿Qué es ${name} y qué hace?`, `${current.value.title} → ${name}`)
+  ask(`What is the ${name} and what does it do?`, `${current.value.title} → ${name}`)
 }
 
 // ---------- voice input (Web Speech API) ----------
@@ -205,7 +205,7 @@ onMounted(() => {
   const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
   if (SR) {
     const r: Recognizer = new SR()
-    r.lang = navigator.language?.startsWith('en') ? 'en-US' : 'es-ES'
+    r.lang = navigator.language?.startsWith('es') ? 'es-ES' : 'en-US'
     r.interimResults = true
     r.onresult = (e: any) => { question.value = Array.from(e.results as ArrayLike<any>).map((x: any) => x[0].transcript).join('') }
     r.onend = () => { listening.value = false; if (question.value.trim().length >= 3) ask() }
@@ -230,11 +230,11 @@ const latest = computed(() => items.value[0])
     </Transition>
 
     <header class="absolute inset-x-0 top-0 z-20 flex items-center justify-between px-5 pt-[max(1rem,env(safe-area-inset-top))]">
-      <button class="hx-wordmark" @click="close">heyxavi</button>
-      <button v-if="mode === 'playing'" class="hx-ghost" aria-label="Cerrar" @click="close">
+      <button class="hx-logo" aria-label="heyxavi home" @click="close"><span class="hx-badge">hey</span><span class="hx-logo-rest">xavi</span></button>
+      <button v-if="mode === 'playing'" class="hx-ghost" aria-label="Close" @click="close">
         <UIcon name="i-lucide-x" class="size-5" />
       </button>
-      <span v-else-if="total" class="text-xs text-[var(--hx-muted)]">{{ total }} {{ total === 1 ? 'explicación' : 'explicaciones' }}</span>
+      <span v-else-if="total" class="text-xs text-[var(--hx-muted)]">{{ total }} {{ total === 1 ? 'explanation' : 'explanations' }}</span>
     </header>
 
     <!-- the orb: centered when idle/thinking, small at the top while explaining -->
@@ -245,12 +245,18 @@ const latest = computed(() => items.value[0])
     <Transition name="fade">
       <div v-if="mode === 'idle' && !listening" class="absolute inset-x-0 top-[calc(20%+225px)] z-10 px-8 text-center">
         <h1 class="hx-display text-[40px] leading-[1.02]">
-          <span class="hx-in" style="--d:0.15s">Pregunta,</span> <span class="hx-in" style="--d:0.3s">mira,</span><br>
-          <span class="hx-in text-[var(--hx-accent)]" style="--d:0.5s">entiende.</span>
+          <span class="hx-in" style="--d:0.15s">Ask,</span> <span class="hx-in" style="--d:0.3s">see,</span><br>
+          <span class="hx-in text-[var(--hx-accent)]" style="--d:0.5s">understand.</span>
         </h1>
-        <p class="hx-in mt-3 text-[16px] text-[var(--hx-muted)]" style="--d:0.75s">Te lo explico en 3D, con voz, en un minuto.</p>
-        <p v-if="latest" class="hx-whisper mt-[104px] text-[13px] text-[var(--hx-muted)]">
-          alguien preguntó
+        <p class="hx-in mt-3 text-[16px] text-[var(--hx-muted)]" style="--d:0.75s">I explain anything in 3D, out loud, in a minute.</p>
+        <div class="hx-keys hx-in mt-[100px]" style="--d:1.2s" aria-label="Keyboard shortcut">
+          <kbd class="hx-key" :class="{ wide: !isMac }">{{ isMac ? '⌘' : 'Ctrl' }}</kbd>
+          <span class="text-[var(--hx-muted)]">+</span>
+          <kbd class="hx-key hx-key-x">X</kbd>
+          <span class="ml-1 text-[14px] text-[var(--hx-muted)]">anywhere to talk to me</span>
+        </div>
+        <p v-if="latest" class="hx-whisper mt-5 text-[13px] text-[var(--hx-muted)]">
+          someone asked
           <button class="underline decoration-dotted underline-offset-4" @click="openById(latest.id)">“{{ latest.question }}”</button>
         </p>
       </div>
@@ -258,15 +264,15 @@ const latest = computed(() => items.value[0])
 
     <Transition name="fade">
       <div v-if="listening" class="absolute inset-x-0 top-[calc(20%+225px)] z-10 px-8 text-center">
-        <p class="hx-display text-[30px] leading-tight">{{ question || 'te escucho…' }}</p>
-        <p class="mt-3 text-sm text-[var(--hx-muted)]">habla · {{ isMac ? '⌘' : 'Ctrl' }}+X o Esc para terminar</p>
+        <p class="hx-display text-[30px] leading-tight">{{ question || 'listening…' }}</p>
+        <p class="mt-3 text-sm text-[var(--hx-muted)]">speak · {{ isMac ? '⌘' : 'Ctrl' }}+X or Esc to finish</p>
       </div>
     </Transition>
 
     <Transition name="fade">
       <div v-if="mode === 'thinking'" class="absolute inset-x-0 top-[calc(20%+225px)] z-10 px-8 text-center">
         <p class="hx-display text-[26px] leading-tight">“{{ asked }}”</p>
-        <p class="hx-shimmer mt-3 text-sm">imaginándolo…</p>
+        <p class="hx-shimmer mt-3 text-sm">imagining it…</p>
       </div>
     </Transition>
 
@@ -276,8 +282,8 @@ const latest = computed(() => items.value[0])
       </p>
       <div class="mt-3 flex items-center justify-center gap-3 text-[var(--hx-muted)]">
         <span class="text-xs tabular-nums">{{ step + 1 }} / {{ steps.length }}</span>
-        <button class="hx-ghost" aria-label="Repetir" @click="replay"><UIcon name="i-lucide-rotate-ccw" class="size-4" /></button>
-        <span class="text-xs">toca una pieza para preguntar</span>
+        <button class="hx-ghost" aria-label="Replay" @click="replay"><UIcon name="i-lucide-rotate-ccw" class="size-4" /></button>
+        <span class="text-xs">tap any part to ask about it</span>
       </div>
     </div>
 
@@ -285,16 +291,15 @@ const latest = computed(() => items.value[0])
       <input
         ref="inputEl"
         v-model="question"
-        :placeholder="listening ? 'te escucho…' : (mode === 'playing' ? 'pregunta otra cosa…' : 'pregúntame lo que sea…')"
+        :placeholder="listening ? 'listening…' : (mode === 'playing' ? 'ask something else…' : 'ask me anything…')"
         maxlength="200"
         enterkeyhint="send"
         class="min-w-0 flex-1 bg-transparent px-4 text-[16px] text-[var(--hx-ink)] outline-none placeholder:text-[#9a9aa6]"
       >
-      <span v-if="!question && mode === 'idle'" class="hidden pr-1 text-xs text-[#a5a5b0] sm:inline">{{ isMac ? '⌘' : 'Ctrl' }} X</span>
-      <button v-if="canListen" type="button" class="hx-round" :class="{ live: listening }" :aria-label="listening ? 'Detener' : 'Hablar'" @click="listen">
+            <button v-if="canListen" type="button" class="hx-round" :class="{ live: listening }" :aria-label="listening ? 'Stop' : 'Talk'" @click="listen">
         <UIcon :name="listening ? 'i-lucide-audio-lines' : 'i-lucide-mic'" class="size-5" />
       </button>
-      <button type="submit" class="hx-round hx-send" :disabled="question.trim().length < 3 || mode === 'thinking'" aria-label="Preguntar">
+      <button type="submit" class="hx-round hx-send" :disabled="question.trim().length < 3 || mode === 'thinking'" aria-label="Ask">
         <UIcon name="i-lucide-arrow-up" class="size-5" />
       </button>
     </form>
@@ -315,8 +320,14 @@ const latest = computed(() => items.value[0])
   font-family: 'Inter Tight', 'Inter', system-ui, sans-serif;
 }
 .hx-display { font-weight: 700; letter-spacing: -0.035em; color: var(--hx-ink); }
-.hx-wordmark { font-weight: 700; font-size: 22px; letter-spacing: -0.03em; color: var(--hx-ink); }
-.hx-wordmark::after { content: '.'; color: var(--hx-accent); }
+.hx-logo { display: inline-flex; align-items: center; gap: 3px; font-weight: 700; font-size: 22px; letter-spacing: -0.04em; color: var(--hx-ink); }
+.hx-badge {
+  display: inline-grid; place-items: center; height: 32px; padding: 0 9px 2px; border-radius: 10px;
+  color: #fff; background: linear-gradient(160deg, #7b72ff, #5b5bf6 55%, #4a3fe0);
+  box-shadow: 0 6px 16px rgb(91 91 246 / 0.35), inset 0 1px 0 rgb(255 255 255 / 0.35);
+  transform: rotate(-4deg);
+}
+.hx-logo-rest { padding-left: 2px; }
 .hx-orb-wrap { transform: translateX(-50%); transition: top 0.9s cubic-bezier(.2,.8,.2,1); }
 .hx-pill {
   height: 60px;
@@ -353,6 +364,27 @@ p.hx-in, div.hx-in { display: block; }
 div.hx-in { display: flex; }
 .hx-chip { font-size: 12px; color: var(--hx-muted); background: rgb(14 14 18 / 0.05); border: 1px solid rgb(14 14 18 / 0.06); padding: 4px 10px; border-radius: 999px; }
 @keyframes blurin { from { opacity: 0; filter: blur(10px); transform: translateY(8px); } to { opacity: 1; filter: none; transform: none; } }
+.hx-keys { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; }
+.hx-key {
+  display: inline-grid;
+  place-items: center;
+  min-width: 46px;
+  height: 46px;
+  padding: 0 10px;
+  border-radius: 12px;
+  font: 600 20px/1 'Inter Tight', system-ui, sans-serif;
+  color: var(--hx-ink);
+  background: linear-gradient(180deg, #fff 0%, #f1f1f6 100%);
+  border: 1px solid rgb(14 14 18 / 0.1);
+  box-shadow: 0 4px 0 #d9d9e3, 0 6px 14px rgb(14 14 18 / 0.1), inset 0 1px 0 #fff;
+}
+.hx-key.wide { font-size: 15px; min-width: 64px; }
+.hx-key-x { animation: keypress 2.8s ease-in-out infinite 2s; }
+.hx-keys .hx-key:first-child { animation: keypress 2.8s ease-in-out infinite 1.92s; }
+@keyframes keypress {
+  0%, 12%, 100% { transform: translateY(0); box-shadow: 0 4px 0 #d9d9e3, 0 6px 14px rgb(14 14 18 / 0.1), inset 0 1px 0 #fff; }
+  5% { transform: translateY(3px); box-shadow: 0 1px 0 #d9d9e3, 0 2px 6px rgb(14 14 18 / 0.1), inset 0 1px 0 #fff; color: var(--hx-accent); }
+}
 .hx-whisper { animation: fadein 1.2s ease both 0.6s; }
 .hx-shimmer {
   background-image: linear-gradient(90deg, #a5a5b4, var(--hx-accent), #a5a5b4);

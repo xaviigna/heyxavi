@@ -13,14 +13,14 @@ export default defineNuxtConfig({
   },
   app: {
     head: {
-      htmlAttrs: { lang: 'es' },
+      htmlAttrs: { lang: 'en' },
       bodyAttrs: { style: 'background:#fbfbfd' },
-      title: 'heyxavi: pregunta lo que sea, míralo en 3D',
+      title: 'heyxavi: ask anything, see it in 3D',
       meta: [
-        { name: 'description', content: 'Pregunta cualquier cosa y te la explico en 3D con voz, en un minuto.' },
+        { name: 'description', content: 'Ask anything and get it explained as a live 3D model with voice, in a minute.' },
         { name: 'theme-color', content: '#fbfbfd' },
-        { property: 'og:title', content: 'heyxavi: pregunta lo que sea, míralo en 3D' },
-        { property: 'og:description', content: 'Pregunta cualquier cosa y te la explico en 3D con voz, en un minuto.' },
+        { property: 'og:title', content: 'heyxavi: ask anything, see it in 3D' },
+        { property: 'og:description', content: 'Ask anything and get it explained as a live 3D model with voice, in a minute.' },
       ],
       link: [
         { rel: 'icon', type: 'image/svg+xml', href: '/icon.svg' },

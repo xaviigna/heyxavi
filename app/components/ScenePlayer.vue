@@ -5,6 +5,7 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js'
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import type { Scene, SceneOp, ScenePart } from '~/utils/scene'
 
 const props = defineProps<{ scene: Scene; step: number }>()
@@ -18,7 +19,6 @@ let renderer: THREE.WebGLRenderer, labels: CSS2DRenderer
 let world: THREE.Scene, camera: THREE.PerspectiveCamera, controls: OrbitControls
 let parts = new Map<string, THREE.Object3D>()
 let ticks: Tick[] = []
-let camGoal: THREE.Vector3 | null = null
 let fit = { center: new THREE.Vector3(), dist: 10 }
 let focus: THREE.Object3D | null = null
 let circle: SVGPathElement | null = null
@@ -38,14 +38,14 @@ function makePart(p: ScenePart): THREE.Object3D {
     obj = new THREE.Object3D()
   } else {
     const geo = {
-      box: () => new THREE.BoxGeometry(w, h, d),
-      sphere: () => new THREE.SphereGeometry(w, 40, 20),
-      cylinder: () => new THREE.CylinderGeometry(w / 2, w / 2, h, 40),
-      cone: () => new THREE.ConeGeometry(w / 2, h, 40),
-      torus: () => new THREE.TorusGeometry(w, Math.max(0.06, h * 0.15), 16, 64),
-      ring: () => new THREE.TorusGeometry(w, 0.05, 8, 96),
+      box: () => new RoundedBoxGeometry(Math.abs(w) || 1, Math.abs(h) || 1, Math.abs(d) || 1, 4, Math.min(Math.abs(w), Math.abs(h), Math.abs(d)) * 0.18),
+      sphere: () => new THREE.SphereGeometry(w, 48, 32),
+      cylinder: () => new THREE.CylinderGeometry(w / 2, w / 2, h, 48),
+      cone: () => new THREE.ConeGeometry(w / 2, h, 48),
+      torus: () => new THREE.TorusGeometry(w, Math.min(0.12, Math.max(0.04, h * 0.06)), 20, 96),
+      ring: () => new THREE.TorusGeometry(w, 0.025, 8, 128),
     }[p.shape]()
-    const color = new THREE.Color(p.color).lerp(CREAM, 0.18)
+    const color = new THREE.Color(p.color).lerp(CREAM, 0.04)
     obj = new THREE.Mesh(geo, new THREE.MeshPhysicalMaterial({ color, roughness: 0.55, metalness: 0, clearcoat: 0.6, clearcoatRoughness: 0.35, sheen: 0.4, sheenColor: new THREE.Color('#ffffff') }))
   }
   obj.position.fromArray(p.pos)
@@ -55,20 +55,31 @@ function makePart(p: ScenePart): THREE.Object3D {
   return obj
 }
 
+let dotTexture: THREE.Texture | null = null
+function softDot() {
+  if (dotTexture) return dotTexture
+  const c = document.createElement('canvas'); c.width = c.height = 64
+  const g = c.getContext('2d')!, r = g.createRadialGradient(32, 32, 0, 32, 32, 32)
+  r.addColorStop(0, 'rgba(255,255,255,1)'); r.addColorStop(0.45, 'rgba(255,255,255,0.85)'); r.addColorStop(1, 'rgba(255,255,255,0)')
+  g.fillStyle = r; g.fillRect(0, 0, 64, 64)
+  dotTexture = new THREE.CanvasTexture(c)
+  return dotTexture
+}
+
 function addFlow(from: THREE.Object3D, to: THREE.Object3D, color: string) {
-  const n = 48
+  const n = 26
   const pos = new Float32Array(n * 3)
   const geo = new THREE.BufferGeometry()
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
-  const pts = new THREE.Points(geo, new THREE.PointsMaterial({ color, size: 0.13, transparent: true, opacity: 0.95, depthWrite: false }))
+  const pts = new THREE.Points(geo, new THREE.PointsMaterial({ color, size: 0.22, map: softDot(), transparent: true, opacity: 0.85, depthWrite: false, alphaTest: 0.01 }))
   world.add(pts)
   const phase = Array.from({ length: n }, (_, i) => i / n)
-  const jitter = Array.from({ length: n * 3 }, () => (Math.random() - 0.5) * 0.3)
+  const jitter = Array.from({ length: n * 3 }, () => (Math.random() - 0.5) * 0.12)
   const a = new THREE.Vector3(), b = new THREE.Vector3()
   ticks.push((t) => {
     from.getWorldPosition(a); to.getWorldPosition(b)
     for (let i = 0; i < n; i++) {
-      const k = (phase[i]! + t * 0.4) % 1
+      const k = (phase[i]! + t * 0.28) % 1
       pos[i * 3] = a.x + (b.x - a.x) * k + jitter[i * 3]!
       pos[i * 3 + 1] = a.y + (b.y - a.y) * k + jitter[i * 3 + 1]! + Math.sin(k * Math.PI) * 0.4
       pos[i * 3 + 2] = a.z + (b.z - a.z) * k + jitter[i * 3 + 2]!
@@ -78,15 +89,8 @@ function addFlow(from: THREE.Object3D, to: THREE.Object3D, color: string) {
 }
 
 function runOp(op: SceneOp) {
-  if (op.op === 'camera') {
-    if (!op.to) return
-    const v = new THREE.Vector3(...op.to)
-    // keep the whole model in view: never closer than 70% of the fitted distance
-    const off = v.clone().sub(fit.center)
-    if (off.length() < fit.dist * 0.7) off.setLength(fit.dist * 0.85)
-    camGoal = fit.center.clone().add(off)
-    return
-  }
+  // model-chosen camera moves often lose the model; the auto-framed orbit always looks right
+  if (op.op === 'camera') return
   const o = parts.get(op.target)
   if (!o) return
   const mat = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined
@@ -189,11 +193,10 @@ function setFocus(id: string | null) {
 
 function build(scene: Scene) {
   for (const o of parts.values()) world.remove(o)
-  world.children.filter((c) => (c as THREE.Points).isPoints).forEach((c) => world.remove(c))
+  world.children.filter((c) => (c as THREE.Points).isPoints || c.userData.shadow).forEach((c) => world.remove(c))
   labels.domElement.innerHTML = ''
   parts = new Map()
   ticks = []
-  camGoal = null
   playedUpTo = -1
   unfoldIndex = 0
   const pre = new THREE.Box3()
@@ -212,8 +215,11 @@ function build(scene: Scene) {
     const holds = scene.parts.some((q) => q.id !== id && q.shape !== 'label' && box.containsPoint(new THREE.Vector3(...q.pos)))
     if (holds) {
       const mat = m.material as THREE.MeshPhysicalMaterial
-      Object.assign(mat, { transparent: true, opacity: 0.28, depthWrite: false, transmission: 0, roughness: 0.15 })
+      Object.assign(mat, { transparent: true, opacity: 0.07, depthWrite: false, roughness: 0.1 })
       m.renderOrder = 2
+      // blueprint outline so the shell still reads as a shape
+      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry, 30), new THREE.LineBasicMaterial({ color: '#5b5bf6', transparent: true, opacity: 0.35 }))
+      m.add(edges)
     }
   }
   // fit camera to every part (including ones revealed later)
@@ -227,9 +233,24 @@ function build(scene: Scene) {
   const radius = Math.max(1, box.getSize(new THREE.Vector3()).length() / 2)
   const aspect = camera.aspect
   const dist = radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.max(0.85, 0.8 / aspect)
-  fit = { center, dist }
-  controls.target.copy(center)
-  camera.position.set(center.x + dist * 0.25, center.y + dist * 0.2, center.z + dist)
+  // a soft contact shadow under the model so it sits on something
+  const sc = document.createElement('canvas'); sc.width = sc.height = 128
+  const sg = sc.getContext('2d')!, sr = sg.createRadialGradient(64, 64, 0, 64, 64, 64)
+  sr.addColorStop(0, 'rgba(60,50,140,0.28)'); sr.addColorStop(1, 'rgba(60,50,140,0)')
+  sg.fillStyle = sr; sg.fillRect(0, 0, 128, 128)
+  const size = box.getSize(new THREE.Vector3())
+  const shadow = new THREE.Mesh(new THREE.PlaneGeometry(Math.max(size.x, size.z) * 1.6 + 1, Math.max(size.x, size.z) * 1.6 + 1),
+    new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(sc), transparent: true, depthWrite: false }))
+  shadow.rotation.x = -Math.PI / 2
+  shadow.position.set(center.x, box.min.y - 0.05, center.z)
+  shadow.userData.shadow = true
+  world.add(shadow)
+
+  // leave room for the orb (top) and captions (bottom): pull back and aim a bit low so the model sits high-center
+  const framed = dist * 1.18
+  fit = { center, dist: framed }
+  controls.target.set(center.x, center.y - radius * 0.06, center.z)
+  camera.position.set(center.x + framed * 0.3, center.y + framed * 0.28, center.z + framed)
   playTo(props.step)
 }
 
@@ -296,7 +317,6 @@ onMounted(() => {
   renderer.setAnimationLoop(() => {
     const dt = clock.getDelta(), t = clock.elapsedTime
     for (const f of ticks) f(t, dt)
-    if (camGoal) camera.position.lerp(camGoal, 0.03)
     controls.update()
     if (focus && circle) circle.setAttribute('d', wobbly(screenBox(focus)))
     renderer.render(world, camera)
@@ -324,7 +344,7 @@ onBeforeUnmount(() => {
 .hx-label {
   color: #0e0e12;
   font-weight: 600;
-  font-size: 12px;
+  font-size: 11px;
   letter-spacing: 0.01em;
   background: rgb(255 255 255 / 0.9);
   backdrop-filter: blur(6px);
