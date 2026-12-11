@@ -32,7 +32,15 @@ export function useExplain() {
     return data as Explanation | null
   }
 
-  return { explain, load, loading, error }
+  // One mp3 URL per step, or null when voice is unavailable (UI falls back to captions).
+  async function speak(id: string): Promise<string[] | null> {
+    await $supabaseReady
+    const { data, error: err } = await $supabase.functions.invoke<{ urls: string[] }>('speak', { body: { id } })
+    if (err) { console.warn('voice unavailable:', err.message); return null }
+    return data?.urls ?? null
+  }
+
+  return { explain, load, speak, loading, error }
 }
 
 // Latest explanations, kept live with Supabase Realtime.

@@ -4,7 +4,7 @@ import { stepDurationMs } from '~/utils/scene'
 
 const route = useRoute()
 const router = useRouter()
-const { explain, load, loading, error } = useExplain()
+const { explain, load, speak, loading, error } = useExplain()
 const { items, total } = useGallery()
 
 const question = ref('')
@@ -25,53 +25,86 @@ const suggestions = [
 const steps = computed(() => current.value?.scene.steps ?? [])
 const caption = computed(() => steps.value[step.value]?.say ?? '')
 
+// --- narration: Fish voice per step when ready, otherwise reading-time timer ---
+const voice = ref<string[] | null>(null)
+const voiceLoading = ref(false)
+let audio: HTMLAudioElement | null = null
 let timer: ReturnType<typeof setTimeout> | undefined
-function schedule() {
-  clearTimeout(timer)
-  if (!playing.value || !steps.value.length) return
-  timer = setTimeout(() => {
-    if (step.value < steps.value.length - 1) { step.value++; schedule() } else playing.value = false
-  }, stepDurationMs(caption.value))
-}
-watch(playing, schedule)
 
-function open(e: Explanation) {
+// Phones only allow audio that starts from a tap: prime the element during the tap.
+const SILENT = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA='
+function unlockAudio() {
+  audio ??= new Audio()
+  audio.src = SILENT
+  audio.play().catch(() => {})
+}
+
+function next() {
+  if (step.value < steps.value.length - 1) { step.value++; playStep() } else playing.value = false
+}
+
+function playStep() {
+  clearTimeout(timer)
+  audio?.pause()
+  if (!playing.value || !steps.value.length) return
+  const url = voice.value?.[step.value]
+  if (url && audio) {
+    audio.src = url
+    audio.onended = () => setTimeout(next, 350)
+    audio.play().catch(() => { timer = setTimeout(next, stepDurationMs(caption.value)) })
+  } else {
+    timer = setTimeout(next, stepDurationMs(caption.value))
+  }
+}
+
+function stop() { clearTimeout(timer); audio?.pause(); playing.value = false }
+
+async function open(e: Explanation) {
   current.value = e
   step.value = 0
+  voice.value = null
   playing.value = true
-  schedule()
   if (route.query.e !== e.id) router.replace({ query: { e: e.id } })
+  voiceLoading.value = true
+  playStep()
+  const urls = await speak(e.id)
+  voiceLoading.value = false
+  if (current.value?.id !== e.id) return
+  voice.value = urls
+  if (urls && playing.value) playStep() // restart the current step with the voice
 }
 
 async function ask(q = question.value, context?: string) {
   q = q.trim()
   if (q.length < 3 || loading.value) return
+  unlockAudio()
   question.value = q
   const e = await explain(q, context)
   if (e) open(e)
 }
 
 async function openById(id: string) {
+  unlockAudio()
   const e = await load(id)
   if (e) { question.value = e.question; open(e) }
 }
 
 function close() {
-  clearTimeout(timer)
-  playing.value = false
+  stop()
   current.value = null
   router.replace({ query: {} })
 }
 
 function go(delta: number) {
+  stop()
   step.value = Math.min(Math.max(step.value + delta, 0), steps.value.length - 1)
-  playing.value = false
 }
-function replay() { step.value = 0; playing.value = true; schedule() }
+function replay() { unlockAudio(); step.value = 0; playing.value = true; playStep() }
 
 function onPart(name: string) {
   partHint.value = false
   if (!current.value) return
+  stop()
   ask(`¿Qué es ${name} y qué hace?`, `${current.value.title} → ${name}`)
 }
 
@@ -88,7 +121,7 @@ onMounted(() => {
   window.addEventListener('keydown', onKey)
   if (typeof route.query.e === 'string') openById(route.query.e)
 })
-onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); clearTimeout(timer) })
+onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); stop() })
 
 const isMac = computed(() => import.meta.client && /Mac|iPhone|iPad/.test(navigator.platform))
 const ago = (iso: string) => {
@@ -107,7 +140,7 @@ const ago = (iso: string) => {
         <div class="flex-1 min-w-0 pointer-events-auto">
           <p class="text-xs text-white/50 truncate">{{ current.question }}</p>
           <h2 class="text-lg font-semibold leading-tight">{{ current.title }}</h2>
-          <p class="mt-1 text-xs text-[#ffd84d]">Paso {{ step + 1 }} / {{ steps.length }}</p>
+          <p class="mt-1 text-xs text-[#ffd84d]">Paso {{ step + 1 }} / {{ steps.length }}<span v-if="voiceLoading" class="ml-2 text-white/40">· preparando voz…</span></p>
         </div>
         <UButton icon="i-lucide-x" color="neutral" variant="soft" class="pointer-events-auto rounded-full" aria-label="Cerrar" @click="close" />
       </header>
