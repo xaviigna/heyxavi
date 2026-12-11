@@ -6,6 +6,7 @@
     "dev": "nuxt dev",
     "build": "nuxt generate",
     "preview": "npx serve .output/public",
+    "deploy": "npm run build && wrangler deploy",
     "typecheck": "nuxt typecheck",
     "postinstall": "nuxt prepare"
   },
