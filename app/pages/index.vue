@@ -21,6 +21,8 @@ const steps = computed(() => current.value?.scene.steps ?? [])
 const words = computed(() => (steps.value[step.value]?.say ?? '').split(/\s+/).filter(Boolean))
 const shownWords = ref(0)
 const level = ref(0) // voice loudness 0..1 → orb pulse
+const ripple = ref(0) // bump → a ring pulses out of the orb
+watch(mode, () => { ripple.value++ })
 
 // ---------- audio: Fish voice per step, analysed to drive the orb ----------
 const voice = ref<string[] | null>(null)
@@ -160,19 +162,36 @@ function listen() {
   recog.start()
 }
 
-// ⌘X / Ctrl+X (nothing selected) summons heyxavi
+// ⌘X (Mac) / Ctrl+X (others) wakes heyxavi and starts listening; again = stop & send.
+// Skipped only when the user really is cutting selected text.
+function hasTextToCut() {
+  const a = document.activeElement as HTMLInputElement | null
+  if (a && 'selectionStart' in a && a.selectionStart !== a.selectionEnd) return true
+  return !!window.getSelection()?.toString()
+}
+function wake() {
+  ripple.value++
+  if (mode.value === 'playing') { stop(); current.value = null; mode.value = 'idle'; router.replace({ query: {} }) }
+  if (recog) listen()
+  else nextTick(() => inputEl.value?.focus())
+}
 function onKey(e: KeyboardEvent) {
-  if (e.key.toLowerCase() === 'x' && (e.metaKey || e.ctrlKey) && !window.getSelection()?.toString()) {
+  if (e.code === 'KeyX' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && !hasTextToCut()) {
     e.preventDefault()
-    if (mode.value === 'playing') close()
-    nextTick(() => inputEl.value?.focus())
+    e.stopPropagation()
+    wake()
+    return
   }
-  if (e.key === 'Escape' && mode.value === 'playing') close()
+  if (e.key === 'Escape') {
+    if (listening.value) recog?.stop()
+    else if (mode.value === 'playing') close()
+  }
 }
 
 onMounted(() => {
-  window.addEventListener('keydown', onKey)
+  window.addEventListener('keydown', onKey, true)
   raf = requestAnimationFrame(loop)
+  setTimeout(() => ripple.value++, 400)
   const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
   if (SR) {
     const r: Recognizer = new SR()
@@ -180,12 +199,13 @@ onMounted(() => {
     r.interimResults = true
     r.onresult = (e: any) => { question.value = Array.from(e.results as ArrayLike<any>).map((x: any) => x[0].transcript).join('') }
     r.onend = () => { listening.value = false; if (question.value.trim().length >= 3) ask() }
+    ;(r as any).onerror = () => { listening.value = false; nextTick(() => inputEl.value?.focus()) }
     recog = r
     canListen.value = true
   }
   if (typeof route.query.e === 'string') openById(route.query.e)
 })
-onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); cancelAnimationFrame(raf); stop() })
+onBeforeUnmount(() => { window.removeEventListener('keydown', onKey, true); cancelAnimationFrame(raf); stop() })
 
 const isMac = computed(() => import.meta.client && /Mac|iPhone|iPad/.test(navigator.platform))
 const latest = computed(() => items.value[0])
@@ -193,6 +213,7 @@ const latest = computed(() => items.value[0])
 
 <template>
   <div class="hx-screen fixed inset-0 overflow-hidden select-none">
+    <Aurora />
     <!-- the 3D model unfolds behind everything -->
     <Transition name="fade">
       <ScenePlayer v-if="current && mode === 'playing'" :key="current.id" :scene="current.scene" :step="step" class="absolute inset-0" @part="onPart" />
@@ -207,14 +228,20 @@ const latest = computed(() => items.value[0])
     </header>
 
     <!-- the orb: centered when idle/thinking, small at the top while explaining -->
-    <div class="hx-orb-wrap pointer-events-none absolute left-1/2 z-10" :class="mode === 'playing' ? 'top-[64px]' : 'top-[22%]'">
-      <Orb :size="mode === 'playing' ? 56 : 210" :level="level" :thinking="mode === 'thinking'" />
+    <div class="hx-orb-wrap pointer-events-none absolute left-1/2 z-10" :class="mode === 'playing' ? 'top-[60px]' : 'top-[20%]'">
+      <Orb :size="mode === 'playing' ? 64 : 190" :level="listening ? Math.max(level, 0.35) : level" :thinking="mode === 'thinking' || listening" :ripple="ripple" />
     </div>
 
     <Transition name="fade">
-      <div v-if="mode === 'idle'" class="absolute inset-x-0 top-[calc(22%+250px)] z-10 px-8 text-center">
-        <h1 class="hx-display text-[40px] leading-[1.02]">Pregunta, mira,<br><span class="text-[var(--hx-accent)]">entiende.</span></h1>
-        <p class="mt-3 text-[16px] text-[var(--hx-muted)]">Te lo explico en 3D, con voz, en un minuto.</p>
+      <div v-if="mode === 'idle' && !listening" class="absolute inset-x-0 top-[calc(20%+225px)] z-10 px-8 text-center">
+        <h1 class="hx-display text-[40px] leading-[1.02]">
+          <span class="hx-in" style="--d:0.15s">Pregunta,</span> <span class="hx-in" style="--d:0.3s">mira,</span><br>
+          <span class="hx-in text-[var(--hx-accent)]" style="--d:0.5s">entiende.</span>
+        </h1>
+        <p class="hx-in mt-3 text-[16px] text-[var(--hx-muted)]" style="--d:0.75s">Te lo explico en 3D, con voz, en un minuto.</p>
+        <div class="hx-in mt-4 flex flex-wrap justify-center gap-2" style="--d:0.95s">
+          <span class="hx-chip">3D en vivo</span><span class="hx-chip">Voz natural</span><span class="hx-chip">Toca para preguntar</span>
+        </div>
         <p v-if="latest" class="hx-whisper mt-8 text-[13px] text-[var(--hx-muted)]">
           alguien preguntó
           <button class="underline decoration-dotted underline-offset-4" @click="openById(latest.id)">“{{ latest.question }}”</button>
@@ -223,7 +250,14 @@ const latest = computed(() => items.value[0])
     </Transition>
 
     <Transition name="fade">
-      <div v-if="mode === 'thinking'" class="absolute inset-x-0 top-[calc(22%+250px)] z-10 px-8 text-center">
+      <div v-if="listening" class="absolute inset-x-0 top-[calc(20%+225px)] z-10 px-8 text-center">
+        <p class="hx-display text-[30px] leading-tight">{{ question || 'te escucho…' }}</p>
+        <p class="mt-3 text-sm text-[var(--hx-muted)]">habla · {{ isMac ? '⌘' : 'Ctrl' }}+X o Esc para terminar</p>
+      </div>
+    </Transition>
+
+    <Transition name="fade">
+      <div v-if="mode === 'thinking'" class="absolute inset-x-0 top-[calc(20%+225px)] z-10 px-8 text-center">
         <p class="hx-display text-[26px] leading-tight">“{{ asked }}”</p>
         <p class="hx-shimmer mt-3 text-sm">imaginándolo…</p>
       </div>
@@ -269,10 +303,8 @@ const latest = computed(() => items.value[0])
   --hx-accent: #5b5bf6;
   color: var(--hx-ink);
   background-color: #fbfbfd;
-  background-image:
-    radial-gradient(60% 40% at 50% 30%, rgb(255 190 220 / 0.35), transparent 70%),
-    radial-gradient(circle, rgb(14 14 18 / 0.13) 1px, transparent 1.2px);
-  background-size: 100% 100%, 22px 22px;
+  background-image: radial-gradient(circle, rgb(14 14 18 / 0.12) 1px, transparent 1.2px);
+  background-size: 22px 22px;
   font-family: 'Inter Tight', 'Inter', system-ui, sans-serif;
 }
 .hx-display { font-weight: 700; letter-spacing: -0.035em; color: var(--hx-ink); }
@@ -305,6 +337,11 @@ const latest = computed(() => items.value[0])
 .hx-caption { font-weight: 600; letter-spacing: -0.02em; color: var(--hx-ink); text-shadow: 0 1px 12px rgb(251 251 253 / 0.9); }
 .hx-word { white-space: pre-wrap; opacity: 0.32; filter: blur(0.6px); transition: opacity 0.25s ease, filter 0.25s ease; }
 .hx-word.on { opacity: 1; filter: none; }
+.hx-in { display: inline-block; animation: blurin 0.9s cubic-bezier(.2,.7,.2,1) both; animation-delay: var(--d, 0s); }
+p.hx-in, div.hx-in { display: block; }
+div.hx-in { display: flex; }
+.hx-chip { font-size: 12px; color: var(--hx-muted); background: rgb(14 14 18 / 0.05); border: 1px solid rgb(14 14 18 / 0.06); padding: 4px 10px; border-radius: 999px; }
+@keyframes blurin { from { opacity: 0; filter: blur(10px); transform: translateY(8px); } to { opacity: 1; filter: none; transform: none; } }
 .hx-whisper { animation: fadein 1.2s ease both 0.6s; }
 .hx-shimmer {
   background-image: linear-gradient(90deg, #a5a5b4, var(--hx-accent), #a5a5b4);
