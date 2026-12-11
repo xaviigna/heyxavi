@@ -66,10 +66,20 @@ function playStep() {
   if (!playing.value) return
   const url = voice.value?.[step.value]
   if (url && audio) {
-    audio.src = url
-    audio.onended = () => setTimeout(next, 450)
-    audio.onloadedmetadata = () => { if (audio && Number.isFinite(audio.duration)) stepMs = audio.duration * 1000 }
-    audio.play().catch(() => { timer = setTimeout(next, stepMs) })
+    // later steps may still be generating: retry a few times, then fall back to captions only
+    const s = step.value
+    let tries = 0
+    const attempt = () => {
+      if (!audio || step.value !== s || !playing.value) return
+      audio.src = `${url}?t=${tries}`
+      audio.play().catch(() => {
+        if (++tries < 6) timer = setTimeout(attempt, 600)
+        else { stepStart = performance.now(); timer = setTimeout(next, stepMs) }
+      })
+    }
+    audio.onended = () => setTimeout(next, 350)
+    audio.onloadedmetadata = () => { if (audio && Number.isFinite(audio.duration)) { stepMs = audio.duration * 1000; stepStart = performance.now() } }
+    attempt()
   } else {
     timer = setTimeout(next, stepMs)
   }
@@ -239,10 +249,7 @@ const latest = computed(() => items.value[0])
           <span class="hx-in text-[var(--hx-accent)]" style="--d:0.5s">entiende.</span>
         </h1>
         <p class="hx-in mt-3 text-[16px] text-[var(--hx-muted)]" style="--d:0.75s">Te lo explico en 3D, con voz, en un minuto.</p>
-        <div class="hx-in mt-4 flex flex-wrap justify-center gap-2" style="--d:0.95s">
-          <span class="hx-chip">3D en vivo</span><span class="hx-chip">Voz natural</span><span class="hx-chip">Toca para preguntar</span>
-        </div>
-        <p v-if="latest" class="hx-whisper mt-8 text-[13px] text-[var(--hx-muted)]">
+        <p v-if="latest" class="hx-whisper mt-[104px] text-[13px] text-[var(--hx-muted)]">
           alguien preguntó
           <button class="underline decoration-dotted underline-offset-4" @click="openById(latest.id)">“{{ latest.question }}”</button>
         </p>
@@ -274,16 +281,16 @@ const latest = computed(() => items.value[0])
       </div>
     </div>
 
-    <form class="hx-pill absolute inset-x-4 bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-30 mx-auto flex max-w-[560px] items-center gap-2" @submit.prevent="ask()">
+    <form class="hx-pill absolute inset-x-4 z-30 mx-auto flex max-w-[560px] items-center gap-2" :class="{ 'hx-pill-center': mode === 'idle' && !listening }" @submit.prevent="ask()">
       <input
         ref="inputEl"
         v-model="question"
         :placeholder="listening ? 'te escucho…' : (mode === 'playing' ? 'pregunta otra cosa…' : 'pregúntame lo que sea…')"
         maxlength="200"
         enterkeyhint="send"
-        class="min-w-0 flex-1 bg-transparent px-4 text-[16px] text-white outline-none placeholder:text-white/55"
+        class="min-w-0 flex-1 bg-transparent px-4 text-[16px] text-[var(--hx-ink)] outline-none placeholder:text-[#9a9aa6]"
       >
-      <span v-if="!question && mode === 'idle'" class="hidden pr-1 text-xs text-white/45 sm:inline">{{ isMac ? '⌘' : 'Ctrl' }} X</span>
+      <span v-if="!question && mode === 'idle'" class="hidden pr-1 text-xs text-[#a5a5b0] sm:inline">{{ isMac ? '⌘' : 'Ctrl' }} X</span>
       <button v-if="canListen" type="button" class="hx-round" :class="{ live: listening }" :aria-label="listening ? 'Detener' : 'Hablar'" @click="listen">
         <UIcon :name="listening ? 'i-lucide-audio-lines' : 'i-lucide-mic'" class="size-5" />
       </button>
@@ -315,9 +322,13 @@ const latest = computed(() => items.value[0])
   height: 60px;
   padding: 6px;
   border-radius: 999px;
-  background: #0e0e12;
-  box-shadow: 0 18px 40px rgb(14 14 18 / 0.22);
+  background: #fff;
+  border: 1px solid rgb(14 14 18 / 0.07);
+  box-shadow: 0 18px 50px rgb(91 91 246 / 0.16), 0 2px 6px rgb(14 14 18 / 0.05);
+  bottom: max(1.25rem, env(safe-area-inset-bottom));
+  transition: bottom 0.7s cubic-bezier(.2,.8,.2,1);
 }
+.hx-pill-center { bottom: calc(80% - 225px - 196px); animation: blurin 0.9s cubic-bezier(.2,.7,.2,1) both 0.9s; }
 .hx-round {
   display: grid;
   place-items: center;
@@ -325,14 +336,14 @@ const latest = computed(() => items.value[0])
   height: 48px;
   flex: none;
   border-radius: 999px;
-  color: #fff;
-  background: rgb(255 255 255 / 0.1);
+  color: var(--hx-ink);
+  background: rgb(14 14 18 / 0.05);
   transition: transform 0.15s, background 0.2s;
 }
 .hx-round:active { transform: scale(0.92); }
-.hx-round.live { background: var(--hx-accent); animation: pulse 1.2s ease-in-out infinite; }
-.hx-send { background: #fff; color: #0e0e12; }
-.hx-send:disabled { background: rgb(255 255 255 / 0.18); color: rgb(255 255 255 / 0.6); }
+.hx-round.live { background: var(--hx-accent); color: #fff; animation: pulse 1.2s ease-in-out infinite; }
+.hx-send { background: #0e0e12; color: #fff; }
+.hx-send:disabled { background: rgb(14 14 18 / 0.08); color: rgb(14 14 18 / 0.35); }
 .hx-ghost { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 999px; color: var(--hx-ink); background: rgb(14 14 18 / 0.06); }
 .hx-caption { font-weight: 600; letter-spacing: -0.02em; color: var(--hx-ink); text-shadow: 0 1px 12px rgb(251 251 253 / 0.9); }
 .hx-word { white-space: pre-wrap; opacity: 0.32; filter: blur(0.6px); transition: opacity 0.25s ease, filter 0.25s ease; }

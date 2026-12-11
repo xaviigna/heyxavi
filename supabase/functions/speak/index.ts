@@ -22,7 +22,7 @@ async function tts(text: string, language: string, attempt = 0): Promise<Uint8Ar
   const res = await fetch('https://api.fish.audio/v1/tts', {
     method: 'POST',
     headers: { Authorization: `Bearer ${FISH_API_KEY}`, 'Content-Type': 'application/json', model: 's2.1-pro' },
-    body: JSON.stringify({ text, reference_id: FISH_VOICE_ID, format: 'mp3', mp3_bitrate: 64, latency: 'balanced', language }),
+    body: JSON.stringify({ text, reference_id: FISH_VOICE_ID, format: 'mp3', mp3_bitrate: 64, latency: 'low', language }),
     signal: AbortSignal.timeout(40_000),
   })
   if (res.status === 429 && attempt < 4) {
@@ -58,17 +58,23 @@ Deno.serve(async (req) => {
   const { data: existing } = await bucket.list(id)
   if (existing && existing.length >= steps.length) return json({ urls: steps.map((_, i) => urlFor(i)), cached: true })
 
+  const done = new Set((existing ?? []).map((f) => f.name))
+  const voiceStep = async (i: number) => {
+    if (done.has(`${i}.mp3`)) return
+    const audio = await tts(steps[i]!.say, lang)
+    const { error } = await bucket.upload(`${id}/${i}.mp3`, audio, { contentType: 'audio/mpeg', upsert: true, cacheControl: '31536000' })
+    if (error) throw error
+  }
+
   try {
-    // small worker pool, in step order, so step 1 is ready first
-    let next = 0
-    await Promise.all(Array.from({ length: FISH_CONCURRENCY }, async () => {
-      while (next < steps.length) {
-        const i = next++
-        const audio = await tts(steps[i]!.say, lang)
-        const { error } = await bucket.upload(`${id}/${i}.mp3`, audio, { contentType: 'audio/mpeg', upsert: true, cacheControl: '31536000' })
-        if (error) throw error
-      }
-    }))
+    // Step 1 first so playback can start right away; the rest continue in the background.
+    await voiceStep(0)
+    let next = 1
+    const rest = Promise.all(Array.from({ length: FISH_CONCURRENCY }, async () => {
+      while (next < steps.length) await voiceStep(next++)
+    })).catch((e) => console.error('background voice failed:', (e as Error).message))
+    // @ts-ignore EdgeRuntime is provided by Supabase Edge Functions
+    EdgeRuntime.waitUntil(rest)
     return json({ urls: steps.map((_, i) => urlFor(i)), cached: false })
   } catch (e) {
     console.error('speak failed:', (e as Error).message)
