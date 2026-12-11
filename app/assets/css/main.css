@@ -1,5 +1,5 @@
 @import "tailwindcss";
 @import "@nuxt/ui";
 
-:root { color-scheme: dark; }
-html, body { background: #0b0d12; color: #e8ecf3; }
+:root { color-scheme: light; }
+html, body { background: #fbfbfd; color: #0e0e12; }

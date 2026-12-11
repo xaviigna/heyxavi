@@ -2,226 +2,322 @@
 import type { Explanation } from '~/utils/scene'
 import { stepDurationMs } from '~/utils/scene'
 
+type Mode = 'idle' | 'thinking' | 'playing'
+
 const route = useRoute()
 const router = useRouter()
-const { explain, load, speak, loading, error } = useExplain()
-const { items, total } = useGallery()
+const { explain, load, speak, error } = useExplain()
+const { items, total } = useGallery(1)
 
+const mode = ref<Mode>('idle')
 const question = ref('')
+const asked = ref('') // what the orb is thinking about (input stays free)
 const current = ref<Explanation | null>(null)
 const step = ref(0)
 const playing = ref(false)
-const askInput = ref<{ inputRef?: HTMLInputElement } | null>(null)
-const partHint = ref(true)
-
-const suggestions = [
-  '¿Cómo funciona un volcán?',
-  '¿Qué es un agujero negro?',
-  '¿Cómo funciona el WiFi?',
-  '¿Cómo hacen las plantas su comida?',
-  '¿Cómo viaja un mensaje por internet?',
-]
+const inputEl = ref<HTMLInputElement>()
 
 const steps = computed(() => current.value?.scene.steps ?? [])
-const caption = computed(() => steps.value[step.value]?.say ?? '')
+const words = computed(() => (steps.value[step.value]?.say ?? '').split(/\s+/).filter(Boolean))
+const shownWords = ref(0)
+const level = ref(0) // voice loudness 0..1 → orb pulse
 
-// --- narration: Fish voice per step when ready, otherwise reading-time timer ---
+// ---------- audio: Fish voice per step, analysed to drive the orb ----------
 const voice = ref<string[] | null>(null)
-const voiceLoading = ref(false)
 let audio: HTMLAudioElement | null = null
+let analyser: AnalyserNode | null = null
+let ctx: AudioContext | null = null
 let timer: ReturnType<typeof setTimeout> | undefined
-
-// Phones only allow audio that starts from a tap: prime the element during the tap.
+let stepStart = 0
+let stepMs = 0
 const SILENT = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA='
+
+// Phones only allow audio started from a tap: set everything up during the tap.
 function unlockAudio() {
-  audio ??= new Audio()
+  if (!audio) {
+    audio = new Audio()
+    audio.crossOrigin = 'anonymous'
+    try {
+      ctx = new AudioContext()
+      const src = ctx.createMediaElementSource(audio)
+      analyser = ctx.createAnalyser()
+      analyser.fftSize = 256
+      src.connect(analyser)
+      analyser.connect(ctx.destination)
+    } catch { analyser = null }
+  }
+  ctx?.resume()
   audio.src = SILENT
   audio.play().catch(() => {})
 }
 
 function next() {
-  if (step.value < steps.value.length - 1) { step.value++; playStep() } else playing.value = false
+  if (step.value < steps.value.length - 1) { step.value++; playStep() } else { playing.value = false; shownWords.value = words.value.length }
 }
 
 function playStep() {
   clearTimeout(timer)
   audio?.pause()
-  if (!playing.value || !steps.value.length) return
+  shownWords.value = 0
+  stepStart = performance.now()
+  stepMs = stepDurationMs(words.value.join(' '))
+  if (!playing.value) return
   const url = voice.value?.[step.value]
   if (url && audio) {
     audio.src = url
-    audio.onended = () => setTimeout(next, 350)
-    audio.play().catch(() => { timer = setTimeout(next, stepDurationMs(caption.value)) })
+    audio.onended = () => setTimeout(next, 450)
+    audio.onloadedmetadata = () => { if (audio && Number.isFinite(audio.duration)) stepMs = audio.duration * 1000 }
+    audio.play().catch(() => { timer = setTimeout(next, stepMs) })
   } else {
-    timer = setTimeout(next, stepDurationMs(caption.value))
+    timer = setTimeout(next, stepMs)
   }
 }
 
 function stop() { clearTimeout(timer); audio?.pause(); playing.value = false }
 
+// one animation loop: word-by-word captions + orb loudness
+let raf = 0
+const buf = new Uint8Array(128)
+function loop() {
+  raf = requestAnimationFrame(loop)
+  if (playing.value && words.value.length) {
+    const byTime = (performance.now() - stepStart) / stepMs
+    const byAudio = audio && audio.duration ? audio.currentTime / audio.duration : 0
+    const p = Math.max(byTime, byAudio)
+    shownWords.value = Math.min(words.value.length, Math.ceil(p * words.value.length * 1.2))
+  }
+  let target = 0
+  if (analyser && audio && !audio.paused) {
+    analyser.getByteFrequencyData(buf)
+    target = Math.min(1, buf.reduce((a, b) => a + b, 0) / buf.length / 90)
+  }
+  level.value += (target - level.value) * 0.25
+}
+
+// ---------- flow ----------
 async function open(e: Explanation) {
+  question.value = ''
   current.value = e
   step.value = 0
   voice.value = null
-  playing.value = true
+  mode.value = 'playing'
   if (route.query.e !== e.id) router.replace({ query: { e: e.id } })
-  voiceLoading.value = true
-  playStep()
-  const urls = await speak(e.id)
-  voiceLoading.value = false
+  const urls = await speak(e.id) // wait for voice so the first words are spoken, not just read
   if (current.value?.id !== e.id) return
   voice.value = urls
-  if (urls && playing.value) playStep() // restart the current step with the voice
+  playing.value = true
+  playStep()
 }
 
 async function ask(q = question.value, context?: string) {
   q = q.trim()
-  if (q.length < 3 || loading.value) return
+  if (q.length < 3 || mode.value === 'thinking') return
   unlockAudio()
-  question.value = q
+  stop()
+  asked.value = q
+  mode.value = 'thinking'
+  inputEl.value?.blur()
   const e = await explain(q, context)
   if (e) open(e)
+  else mode.value = current.value ? 'playing' : 'idle'
 }
 
 async function openById(id: string) {
   unlockAudio()
+  mode.value = 'thinking'
+  asked.value = items.value.find((i) => i.id === id)?.question ?? ''
   const e = await load(id)
-  if (e) { question.value = e.question; open(e) }
+  if (e) open(e)
+  else mode.value = 'idle'
 }
 
 function close() {
   stop()
   current.value = null
+  mode.value = 'idle'
+  question.value = ''
   router.replace({ query: {} })
 }
 
-function go(delta: number) {
-  stop()
-  step.value = Math.min(Math.max(step.value + delta, 0), steps.value.length - 1)
-}
 function replay() { unlockAudio(); step.value = 0; playing.value = true; playStep() }
 
 function onPart(name: string) {
-  partHint.value = false
   if (!current.value) return
-  stop()
   ask(`¿Qué es ${name} y qué hace?`, `${current.value.title} → ${name}`)
 }
 
-// ⌘X / Ctrl+X with nothing selected opens the ask bar
+// ---------- voice input (Web Speech API) ----------
+interface Recognizer { start(): void; stop(): void; lang: string; interimResults: boolean; onresult: ((e: any) => void) | null; onend: (() => void) | null }
+const listening = ref(false)
+const canListen = ref(false)
+let recog: Recognizer | null = null
+function listen() {
+  if (!recog) return
+  unlockAudio()
+  if (listening.value) { recog.stop(); return }
+  question.value = ''
+  listening.value = true
+  recog.start()
+}
+
+// ⌘X / Ctrl+X (nothing selected) summons heyxavi
 function onKey(e: KeyboardEvent) {
   if (e.key.toLowerCase() === 'x' && (e.metaKey || e.ctrlKey) && !window.getSelection()?.toString()) {
     e.preventDefault()
-    if (current.value) close()
-    nextTick(() => askInput.value?.inputRef?.focus())
+    if (mode.value === 'playing') close()
+    nextTick(() => inputEl.value?.focus())
   }
-  if (e.key === 'Escape' && current.value) close()
+  if (e.key === 'Escape' && mode.value === 'playing') close()
 }
+
 onMounted(() => {
   window.addEventListener('keydown', onKey)
+  raf = requestAnimationFrame(loop)
+  const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+  if (SR) {
+    const r: Recognizer = new SR()
+    r.lang = navigator.language?.startsWith('en') ? 'en-US' : 'es-ES'
+    r.interimResults = true
+    r.onresult = (e: any) => { question.value = Array.from(e.results as ArrayLike<any>).map((x: any) => x[0].transcript).join('') }
+    r.onend = () => { listening.value = false; if (question.value.trim().length >= 3) ask() }
+    recog = r
+    canListen.value = true
+  }
   if (typeof route.query.e === 'string') openById(route.query.e)
 })
-onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); stop() })
+onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); cancelAnimationFrame(raf); stop() })
 
 const isMac = computed(() => import.meta.client && /Mac|iPhone|iPad/.test(navigator.platform))
-const ago = (iso: string) => {
-  const s = (Date.now() - new Date(iso).getTime()) / 1000
-  return s < 60 ? 'ahora' : s < 3600 ? `hace ${Math.floor(s / 60)} min` : `hace ${Math.floor(s / 3600)} h`
-}
+const latest = computed(() => items.value[0])
 </script>
 
 <template>
-  <div class="min-h-[100dvh] flex flex-col">
-    <!-- Player -->
-    <div v-if="current" class="fixed inset-0 z-40 bg-[#0b0d12]">
-      <ScenePlayer :scene="current.scene" :step="step" class="absolute inset-0" @part="onPart" />
+  <div class="hx-screen fixed inset-0 overflow-hidden select-none">
+    <!-- the 3D model unfolds behind everything -->
+    <Transition name="fade">
+      <ScenePlayer v-if="current && mode === 'playing'" :key="current.id" :scene="current.scene" :step="step" class="absolute inset-0" @part="onPart" />
+    </Transition>
 
-      <header class="absolute inset-x-0 top-0 z-20 flex items-start gap-3 p-4 pointer-events-none">
-        <div class="flex-1 min-w-0 pointer-events-auto">
-          <p class="text-xs text-white/50 truncate">{{ current.question }}</p>
-          <h2 class="text-lg font-semibold leading-tight">{{ current.title }}</h2>
-          <p class="mt-1 text-xs text-[#ffd84d]">Paso {{ step + 1 }} / {{ steps.length }}<span v-if="voiceLoading" class="ml-2 text-white/40">· preparando voz…</span></p>
-        </div>
-        <UButton icon="i-lucide-x" color="neutral" variant="soft" class="pointer-events-auto rounded-full" aria-label="Cerrar" @click="close" />
-      </header>
+    <header class="absolute inset-x-0 top-0 z-20 flex items-center justify-between px-5 pt-[max(1rem,env(safe-area-inset-top))]">
+      <button class="hx-wordmark" @click="close">heyxavi</button>
+      <button v-if="mode === 'playing'" class="hx-ghost" aria-label="Cerrar" @click="close">
+        <UIcon name="i-lucide-x" class="size-5" />
+      </button>
+      <span v-else-if="total" class="text-xs text-[var(--hx-muted)]">{{ total }} {{ total === 1 ? 'explicación' : 'explicaciones' }}</span>
+    </header>
 
-      <div v-if="loading" class="absolute inset-x-0 top-24 z-20 flex justify-center">
-        <span class="hx-shimmer px-4 py-1.5 text-sm">Preparando la explicación…</span>
-      </div>
-
-      <footer class="absolute inset-x-0 bottom-0 z-20 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-black/80 via-black/50 to-transparent">
-        <p :key="step" class="hx-caption mx-auto max-w-xl text-center text-lg leading-snug">{{ caption }}</p>
-        <p v-if="partHint && step >= 1" class="mt-2 text-center text-xs text-white/50">Toca cualquier pieza para preguntar por ella</p>
-        <div class="mt-3 flex items-center justify-center gap-2">
-          <UButton icon="i-lucide-chevron-left" color="neutral" variant="soft" class="rounded-full" :disabled="step === 0" aria-label="Anterior" @click="go(-1)" />
-          <UButton icon="i-lucide-rotate-ccw" color="neutral" variant="soft" class="rounded-full" aria-label="Repetir" @click="replay" />
-          <UButton icon="i-lucide-chevron-right" color="neutral" variant="soft" class="rounded-full" :disabled="step >= steps.length - 1" aria-label="Siguiente" @click="go(1)" />
-        </div>
-      </footer>
+    <!-- the orb: centered when idle/thinking, small at the top while explaining -->
+    <div class="hx-orb-wrap pointer-events-none absolute left-1/2 z-10" :class="mode === 'playing' ? 'top-[64px]' : 'top-[22%]'">
+      <Orb :size="mode === 'playing' ? 56 : 210" :level="level" :thinking="mode === 'thinking'" />
     </div>
 
-    <!-- Home -->
-    <main class="mx-auto w-full max-w-[560px] flex-1 px-4 pt-[12vh] pb-10">
-      <div class="flex items-center gap-2">
-        <img src="/icon.svg" alt="" class="h-8 w-8">
-        <span class="text-xl font-semibold tracking-tight">heyxavi</span>
+    <Transition name="fade">
+      <div v-if="mode === 'idle'" class="absolute inset-x-0 top-[calc(22%+250px)] z-10 px-8 text-center">
+        <h1 class="hx-display text-[40px] leading-[1.02]">Pregunta, mira,<br><span class="text-[var(--hx-accent)]">entiende.</span></h1>
+        <p class="mt-3 text-[16px] text-[var(--hx-muted)]">Te lo explico en 3D, con voz, en un minuto.</p>
+        <p v-if="latest" class="hx-whisper mt-8 text-[13px] text-[var(--hx-muted)]">
+          alguien preguntó
+          <button class="underline decoration-dotted underline-offset-4" @click="openById(latest.id)">“{{ latest.question }}”</button>
+        </p>
       </div>
-      <h1 class="mt-6 text-3xl font-semibold leading-tight">Pregunta lo que sea.<br><span class="text-[#ffd84d]">Míralo en 3D.</span></h1>
-      <p class="mt-2 text-white/60">Te lo explico en un minuto con un modelo 3D animado que puedes girar y tocar.</p>
+    </Transition>
 
-      <form class="mt-6 flex gap-2" @submit.prevent="ask()">
-        <UInput
-          ref="askInput"
-          v-model="question"
-          size="xl"
-          class="flex-1"
-          :ui="{ base: 'rounded-2xl' }"
-          placeholder="¿Cómo funciona…?"
-          icon="i-lucide-sparkles"
-          maxlength="200"
-          :disabled="loading"
-        />
-        <UButton type="submit" size="xl" class="rounded-2xl" :loading="loading" :disabled="question.trim().length < 3" label="Explícame" />
-      </form>
-      <p class="mt-2 text-xs text-white/40">Atajo: <kbd class="rounded bg-white/10 px-1">{{ isMac ? '⌘' : 'Ctrl' }}</kbd>+<kbd class="rounded bg-white/10 px-1">X</kbd> en cualquier momento</p>
-      <p v-if="loading" class="hx-shimmer mt-4 text-sm text-white/70">Armando tu modelo 3D… (unos 10 segundos)</p>
-      <p v-if="error" class="mt-4 text-sm text-red-400">{{ error }}</p>
-
-      <div class="mt-6 flex flex-wrap gap-2">
-        <UButton v-for="s in suggestions" :key="s" color="neutral" variant="soft" size="sm" class="rounded-full" :disabled="loading" @click="ask(s)">{{ s }}</UButton>
+    <Transition name="fade">
+      <div v-if="mode === 'thinking'" class="absolute inset-x-0 top-[calc(22%+250px)] z-10 px-8 text-center">
+        <p class="hx-display text-[26px] leading-tight">“{{ asked }}”</p>
+        <p class="hx-shimmer mt-3 text-sm">imaginándolo…</p>
       </div>
+    </Transition>
 
-      <section class="mt-10">
-        <div class="flex items-baseline justify-between">
-          <h3 class="font-semibold">En vivo</h3>
-          <span class="text-xs text-white/50"><span class="mr-1 inline-block h-2 w-2 animate-pulse rounded-full bg-green-400" />{{ total }} {{ total === 1 ? 'explicación' : 'explicaciones' }}</span>
-        </div>
-        <ul class="mt-3 space-y-2">
-          <li v-for="g in items" :key="g.id">
-            <button class="w-full rounded-2xl bg-white/5 px-4 py-3 text-left transition hover:bg-white/10" @click="openById(g.id)">
-              <p class="font-medium">{{ g.title }}</p>
-              <p class="text-xs text-white/50">{{ g.question }} · {{ ago(g.created_at) }} · {{ g.views }} 👀</p>
-            </button>
-          </li>
-          <li v-if="!items.length" class="text-sm text-white/40">Sé el primero en preguntar algo.</li>
-        </ul>
-      </section>
-    </main>
+    <div v-if="mode === 'playing' && current" class="absolute inset-x-0 bottom-[104px] z-20 px-6 text-center">
+      <p class="hx-caption mx-auto max-w-xl text-[23px] leading-[1.28]">
+        <span v-for="(w, i) in words" :key="`${step}-${i}`" class="hx-word" :class="{ on: i < shownWords }">{{ `${w} ` }}</span>
+      </p>
+      <div class="mt-3 flex items-center justify-center gap-3 text-[var(--hx-muted)]">
+        <span class="text-xs tabular-nums">{{ step + 1 }} / {{ steps.length }}</span>
+        <button class="hx-ghost" aria-label="Repetir" @click="replay"><UIcon name="i-lucide-rotate-ccw" class="size-4" /></button>
+        <span class="text-xs">toca una pieza para preguntar</span>
+      </div>
+    </div>
 
-    <footer class="pb-6 text-center text-xs text-white/30">Hecho en Builder Day San Salvador · Supabase + three.js</footer>
+    <form class="hx-pill absolute inset-x-4 bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-30 mx-auto flex max-w-[560px] items-center gap-2" @submit.prevent="ask()">
+      <input
+        ref="inputEl"
+        v-model="question"
+        :placeholder="listening ? 'te escucho…' : (mode === 'playing' ? 'pregunta otra cosa…' : 'pregúntame lo que sea…')"
+        maxlength="200"
+        enterkeyhint="send"
+        class="min-w-0 flex-1 bg-transparent px-4 text-[16px] text-white outline-none placeholder:text-white/55"
+      >
+      <span v-if="!question && mode === 'idle'" class="hidden pr-1 text-xs text-white/45 sm:inline">{{ isMac ? '⌘' : 'Ctrl' }} X</span>
+      <button v-if="canListen" type="button" class="hx-round" :class="{ live: listening }" :aria-label="listening ? 'Detener' : 'Hablar'" @click="listen">
+        <UIcon :name="listening ? 'i-lucide-audio-lines' : 'i-lucide-mic'" class="size-5" />
+      </button>
+      <button type="submit" class="hx-round hx-send" :disabled="question.trim().length < 3 || mode === 'thinking'" aria-label="Preguntar">
+        <UIcon name="i-lucide-arrow-up" class="size-5" />
+      </button>
+    </form>
+
+    <p v-if="error" class="absolute inset-x-0 bottom-24 z-30 text-center text-sm text-red-600">{{ error }}</p>
   </div>
 </template>
 
 <style>
-.hx-caption { animation: hx-in 0.35s ease-out; }
-@keyframes hx-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.hx-screen {
+  --hx-ink: #0e0e12;
+  --hx-muted: #6b6b76;
+  --hx-accent: #5b5bf6;
+  color: var(--hx-ink);
+  background-color: #fbfbfd;
+  background-image:
+    radial-gradient(60% 40% at 50% 30%, rgb(255 190 220 / 0.35), transparent 70%),
+    radial-gradient(circle, rgb(14 14 18 / 0.13) 1px, transparent 1.2px);
+  background-size: 100% 100%, 22px 22px;
+  font-family: 'Inter Tight', 'Inter', system-ui, sans-serif;
+}
+.hx-display { font-weight: 700; letter-spacing: -0.035em; color: var(--hx-ink); }
+.hx-wordmark { font-weight: 700; font-size: 22px; letter-spacing: -0.03em; color: var(--hx-ink); }
+.hx-wordmark::after { content: '.'; color: var(--hx-accent); }
+.hx-orb-wrap { transform: translateX(-50%); transition: top 0.9s cubic-bezier(.2,.8,.2,1); }
+.hx-pill {
+  height: 60px;
+  padding: 6px;
+  border-radius: 999px;
+  background: #0e0e12;
+  box-shadow: 0 18px 40px rgb(14 14 18 / 0.22);
+}
+.hx-round {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  flex: none;
+  border-radius: 999px;
+  color: #fff;
+  background: rgb(255 255 255 / 0.1);
+  transition: transform 0.15s, background 0.2s;
+}
+.hx-round:active { transform: scale(0.92); }
+.hx-round.live { background: var(--hx-accent); animation: pulse 1.2s ease-in-out infinite; }
+.hx-send { background: #fff; color: #0e0e12; }
+.hx-send:disabled { background: rgb(255 255 255 / 0.18); color: rgb(255 255 255 / 0.6); }
+.hx-ghost { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 999px; color: var(--hx-ink); background: rgb(14 14 18 / 0.06); }
+.hx-caption { font-weight: 600; letter-spacing: -0.02em; color: var(--hx-ink); text-shadow: 0 1px 12px rgb(251 251 253 / 0.9); }
+.hx-word { white-space: pre-wrap; opacity: 0.32; filter: blur(0.6px); transition: opacity 0.25s ease, filter 0.25s ease; }
+.hx-word.on { opacity: 1; filter: none; }
+.hx-whisper { animation: fadein 1.2s ease both 0.6s; }
 .hx-shimmer {
-  background-image: linear-gradient(90deg, rgb(255 255 255 / 0.5), #fff, rgb(255 255 255 / 0.5));
+  background-image: linear-gradient(90deg, #a5a5b4, var(--hx-accent), #a5a5b4);
   background-size: 200% 100%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: hx-shimmer 1.6s linear infinite;
+  animation: shimmer 1.6s linear infinite;
 }
-@keyframes hx-shimmer { to { background-position: -200% 0; } }
+.fade-enter-active { transition: opacity 0.6s ease; }
+.fade-leave-active { transition: opacity 0.25s ease; position: absolute; }
+.fade-enter-from, .fade-leave-to { opacity: 0; }
+@keyframes shimmer { to { background-position: -200% 0; } }
+@keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pulse { 50% { box-shadow: 0 0 0 8px rgb(91 91 246 / 0.2); } }
 </style>

@@ -5,10 +5,6 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js'
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
 import type { Scene, SceneOp, ScenePart } from '~/utils/scene'
 
 const props = defineProps<{ scene: Scene; step: number }>()
@@ -18,7 +14,7 @@ const host = ref<HTMLDivElement>()
 const ink = ref<SVGSVGElement>()
 
 type Tick = (t: number, dt: number) => void
-let renderer: THREE.WebGLRenderer, labels: CSS2DRenderer, composer: EffectComposer
+let renderer: THREE.WebGLRenderer, labels: CSS2DRenderer
 let world: THREE.Scene, camera: THREE.PerspectiveCamera, controls: OrbitControls
 let parts = new Map<string, THREE.Object3D>()
 let ticks: Tick[] = []
@@ -28,6 +24,7 @@ let focus: THREE.Object3D | null = null
 let circle: SVGPathElement | null = null
 let playedUpTo = -1
 const clock = new THREE.Clock()
+const CREAM = new THREE.Color('#ffffff')
 
 function makePart(p: ScenePart): THREE.Object3D {
   const [w = 1, h = 1, d = 1] = p.size
@@ -48,10 +45,12 @@ function makePart(p: ScenePart): THREE.Object3D {
       torus: () => new THREE.TorusGeometry(w, Math.max(0.06, h * 0.15), 16, 64),
       ring: () => new THREE.TorusGeometry(w, 0.05, 8, 96),
     }[p.shape]()
-    obj = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: p.color, metalness: 0.2, roughness: 0.4 }))
+    const color = new THREE.Color(p.color).lerp(CREAM, 0.18)
+    obj = new THREE.Mesh(geo, new THREE.MeshPhysicalMaterial({ color, roughness: 0.55, metalness: 0, clearcoat: 0.6, clearcoatRoughness: 0.35, sheen: 0.4, sheenColor: new THREE.Color('#ffffff') }))
   }
   obj.position.fromArray(p.pos)
   obj.userData = { part: p, base: obj.position.clone() }
+  if (p.shape !== 'label') unfold(obj)
   obj.visible = p.visible
   return obj
 }
@@ -61,7 +60,7 @@ function addFlow(from: THREE.Object3D, to: THREE.Object3D, color: string) {
   const pos = new Float32Array(n * 3)
   const geo = new THREE.BufferGeometry()
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
-  const pts = new THREE.Points(geo, new THREE.PointsMaterial({ color, size: 0.16, transparent: true, opacity: 0.95, depthWrite: false }))
+  const pts = new THREE.Points(geo, new THREE.PointsMaterial({ color, size: 0.13, transparent: true, opacity: 0.95, depthWrite: false }))
   world.add(pts)
   const phase = Array.from({ length: n }, (_, i) => i / n)
   const jitter = Array.from({ length: n * 3 }, () => (Math.random() - 0.5) * 0.3)
@@ -126,10 +125,29 @@ function runOp(op: SceneOp) {
     case 'color': if (mat && op.target2) mat.color.set(op.target2); break
     case 'flow': {
       const to = op.target2 ? parts.get(op.target2) : undefined
-      if (to) addFlow(o, to, o.userData.part.color)
+      if (to) addFlow(o, to, '#5b5bf6')
       break
     }
   }
+}
+
+// Parts fly out of the orb's spot (scene center) and grow into place.
+let unfoldFrom = new THREE.Vector3()
+let unfoldIndex = 0
+function unfold(o: THREE.Object3D) {
+  const goal = o.position.clone(), delay = unfoldIndex++ * 0.07
+  let started = -1
+  o.position.copy(unfoldFrom)
+  o.scale.setScalar(0.001)
+  const tick: Tick = (t) => {
+    if (started < 0) started = t
+    const k = Math.min(1, Math.max(0, (t - started - delay) / 0.9))
+    const e = 1 - Math.pow(1 - k, 3)
+    o.position.lerpVectors(unfoldFrom, goal, e)
+    o.scale.setScalar(Math.max(0.001, e))
+    if (k >= 1) { o.position.copy(goal); ticks.splice(ticks.indexOf(tick), 1) }
+  }
+  ticks.push(tick)
 }
 
 // --- hand-drawn circle around the focused part (SVG over the canvas) ---
@@ -177,10 +195,26 @@ function build(scene: Scene) {
   ticks = []
   camGoal = null
   playedUpTo = -1
+  unfoldIndex = 0
+  const pre = new THREE.Box3()
+  for (const p of scene.parts) pre.expandByPoint(new THREE.Vector3(...p.pos))
+  unfoldFrom = pre.getCenter(new THREE.Vector3())
   for (const p of scene.parts) {
     const o = makePart(p)
     parts.set(p.id, o)
     world.add(o)
+  }
+  // cutaway: a solid that contains other parts turns to glass so you can see inside
+  for (const [id, o] of parts) {
+    const m = o as THREE.Mesh
+    if (!m.isMesh) continue
+    const box = new THREE.Box3().setFromCenterAndSize(new THREE.Vector3(...m.userData.part.pos), new THREE.Vector3(...m.userData.part.size.map((v: number) => Math.abs(v) || 1)))
+    const holds = scene.parts.some((q) => q.id !== id && q.shape !== 'label' && box.containsPoint(new THREE.Vector3(...q.pos)))
+    if (holds) {
+      const mat = m.material as THREE.MeshPhysicalMaterial
+      Object.assign(mat, { transparent: true, opacity: 0.28, depthWrite: false, transmission: 0, roughness: 0.15 })
+      m.renderOrder = 2
+    }
   }
   // fit camera to every part (including ones revealed later)
   const box = new THREE.Box3()
@@ -227,12 +261,12 @@ function resize() {
   camera.updateProjectionMatrix()
   renderer.setSize(W, H)
   labels.setSize(W, H)
-  composer.setSize(W, H)
 }
 
 onMounted(() => {
   const el = host.value!
-  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false })
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
+  renderer.setClearColor(0x000000, 0)
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
   renderer.toneMapping = THREE.ACESFilmicToneMapping
   el.appendChild(renderer.domElement)
@@ -241,18 +275,17 @@ onMounted(() => {
   el.appendChild(labels.domElement)
 
   world = new THREE.Scene()
-  world.background = new THREE.Color('#0b0d12')
   world.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture
   camera = new THREE.PerspectiveCamera(45, 1, 0.1, 500)
   controls = new OrbitControls(camera, renderer.domElement)
   controls.enableDamping = true
   controls.autoRotate = true
-  controls.autoRotateSpeed = 0.6
+  controls.autoRotateSpeed = 0.5
 
-  composer = new EffectComposer(renderer)
-  composer.addPass(new RenderPass(world, camera))
-  composer.addPass(new UnrealBloomPass(new THREE.Vector2(256, 256), 0.55, 0.5, 0.85))
-  composer.addPass(new OutputPass())
+  world.add(new THREE.HemisphereLight('#ffffff', '#d9d4ff', 1.2))
+  const key = new THREE.DirectionalLight('#ffffff', 1.6)
+  key.position.set(4, 8, 6)
+  world.add(key)
 
   resize()
   build(props.scene)
@@ -266,7 +299,7 @@ onMounted(() => {
     if (camGoal) camera.position.lerp(camGoal, 0.03)
     controls.update()
     if (focus && circle) circle.setAttribute('d', wobbly(screenBox(focus)))
-    composer.render()
+    renderer.render(world, camera)
     labels.render(world, camera)
   })
 })
@@ -289,18 +322,22 @@ onBeforeUnmount(() => {
 
 <style>
 .hx-label {
-  color: #fff;
+  color: #0e0e12;
+  font-weight: 600;
   font-size: 12px;
-  background: rgb(0 0 0 / 0.55);
-  padding: 2px 7px;
-  border-radius: 7px;
+  letter-spacing: 0.01em;
+  background: rgb(255 255 255 / 0.9);
+  backdrop-filter: blur(6px);
+  padding: 3px 9px;
+  border-radius: 999px;
   white-space: nowrap;
+  box-shadow: 0 4px 14px rgb(14 14 18 / 0.12);
 }
 .hx-ink path {
   fill: none;
-  stroke: #ffd84d;
-  stroke-width: 3.5;
+  stroke: #5b5bf6;
+  stroke-width: 3.2;
   stroke-linecap: round;
-  filter: drop-shadow(0 0 6px rgb(255 216 77 / 0.55));
+  filter: drop-shadow(0 2px 6px rgb(91 91 246 / 0.3));
 }
 </style>
