@@ -16,13 +16,19 @@ const cors = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } })
 
-async function tts(text: string, language: string): Promise<Uint8Array> {
+const FISH_CONCURRENCY = 2 // the Fish plan's concurrent-request limit is low; 429 above it
+
+async function tts(text: string, language: string, attempt = 0): Promise<Uint8Array> {
   const res = await fetch('https://api.fish.audio/v1/tts', {
     method: 'POST',
     headers: { Authorization: `Bearer ${FISH_API_KEY}`, 'Content-Type': 'application/json', model: 's2.1-pro' },
     body: JSON.stringify({ text, reference_id: FISH_VOICE_ID, format: 'mp3', mp3_bitrate: 64, latency: 'balanced', language }),
     signal: AbortSignal.timeout(40_000),
   })
+  if (res.status === 429 && attempt < 4) {
+    await new Promise((r) => setTimeout(r, 600 * (attempt + 1)))
+    return tts(text, language, attempt + 1)
+  }
   if (!res.ok) throw new Error(`Fish ${res.status}: ${(await res.text()).slice(0, 200)}`)
   return new Uint8Array(await res.arrayBuffer())
 }
@@ -53,10 +59,15 @@ Deno.serve(async (req) => {
   if (existing && existing.length >= steps.length) return json({ urls: steps.map((_, i) => urlFor(i)), cached: true })
 
   try {
-    await Promise.all(steps.map(async (s, i) => {
-      const audio = await tts(s.say, lang)
-      const { error } = await bucket.upload(`${id}/${i}.mp3`, audio, { contentType: 'audio/mpeg', upsert: true, cacheControl: '31536000' })
-      if (error) throw error
+    // small worker pool, in step order, so step 1 is ready first
+    let next = 0
+    await Promise.all(Array.from({ length: FISH_CONCURRENCY }, async () => {
+      while (next < steps.length) {
+        const i = next++
+        const audio = await tts(steps[i]!.say, lang)
+        const { error } = await bucket.upload(`${id}/${i}.mp3`, audio, { contentType: 'audio/mpeg', upsert: true, cacheControl: '31536000' })
+        if (error) throw error
+      }
     }))
     return json({ urls: steps.map((_, i) => urlFor(i)), cached: false })
   } catch (e) {
