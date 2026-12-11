@@ -31,7 +31,7 @@ function scheduleBlink() {
 // each change of `ripple` sends one ring out of the orb
 watch(() => props.ripple, () => {
   const id = Date.now()
-  rings.value.push(id)
+  rings.value = [...rings.value.slice(-2), id] // never more than 3 rings at once
   setTimeout(() => { rings.value = rings.value.filter((r) => r !== id) }, 1600)
 })
 

@@ -189,7 +189,7 @@ function onKey(e: KeyboardEvent) {
   if (e.code === 'KeyX' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && !hasTextToCut()) {
     e.preventDefault()
     e.stopPropagation()
-    wake()
+    if (!e.repeat) wake() // holding the keys auto-repeats keydown: act once per press
     return
   }
   if (e.key === 'Escape') {
@@ -287,7 +287,7 @@ const latest = computed(() => items.value[0])
       </div>
     </div>
 
-    <form class="hx-pill absolute inset-x-4 z-30 mx-auto flex max-w-[560px] items-center gap-2" :class="{ 'hx-pill-center': mode === 'idle' && !listening }" @submit.prevent="ask()">
+    <form class="hx-pill absolute inset-x-4 z-30 mx-auto flex max-w-[560px] items-center gap-2" :class="{ 'hx-pill-center': mode === 'idle' }" @submit.prevent="ask()">
       <input
         ref="inputEl"
         v-model="question"
