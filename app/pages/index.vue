@@ -242,8 +242,17 @@ const latest = computed(() => items.value[0])
       <Orb :size="mode === 'playing' ? 64 : 190" :level="listening ? Math.max(level, 0.35) : level" :thinking="mode === 'thinking' || listening" :ripple="ripple" />
     </div>
 
-    <Transition name="fade">
-      <div v-if="mode === 'idle' && !listening" class="absolute inset-x-0 top-[calc(20%+225px)] z-10 px-8 text-center">
+    <!-- one center slot: the old text fully leaves before the new one enters (no overlap) -->
+    <Transition name="swap" mode="out-in">
+      <div v-if="listening" key="listening" class="hx-center">
+        <p class="hx-display text-[30px] leading-tight">{{ question || 'listening…' }}</p>
+        <p class="mt-3 text-sm text-[var(--hx-muted)]">speak · {{ isMac ? '⌘' : 'Ctrl' }}+X or Esc to finish</p>
+      </div>
+      <div v-else-if="mode === 'thinking'" key="thinking" class="hx-center">
+        <p class="hx-display text-[26px] leading-tight">“{{ asked }}”</p>
+        <p class="hx-shimmer mt-3 text-sm">imagining it…</p>
+      </div>
+      <div v-else-if="mode === 'idle'" key="idle" class="hx-center">
         <h1 class="hx-display text-[40px] leading-[1.02]">
           <span class="hx-in" style="--d:0.15s">Ask,</span> <span class="hx-in" style="--d:0.3s">see,</span><br>
           <span class="hx-in text-[var(--hx-accent)]" style="--d:0.5s">understand.</span>
@@ -259,20 +268,6 @@ const latest = computed(() => items.value[0])
           someone asked
           <button class="underline decoration-dotted underline-offset-4" @click="openById(latest.id)">“{{ latest.question }}”</button>
         </p>
-      </div>
-    </Transition>
-
-    <Transition name="fade">
-      <div v-if="listening" class="absolute inset-x-0 top-[calc(20%+225px)] z-10 px-8 text-center">
-        <p class="hx-display text-[30px] leading-tight">{{ question || 'listening…' }}</p>
-        <p class="mt-3 text-sm text-[var(--hx-muted)]">speak · {{ isMac ? '⌘' : 'Ctrl' }}+X or Esc to finish</p>
-      </div>
-    </Transition>
-
-    <Transition name="fade">
-      <div v-if="mode === 'thinking'" class="absolute inset-x-0 top-[calc(20%+225px)] z-10 px-8 text-center">
-        <p class="hx-display text-[26px] leading-tight">“{{ asked }}”</p>
-        <p class="hx-shimmer mt-3 text-sm">imagining it…</p>
       </div>
     </Transition>
 
@@ -389,6 +384,10 @@ div.hx-in { display: flex; }
   color: transparent;
   animation: shimmer 1.6s linear infinite;
 }
+.hx-center { position: absolute; left: 0; right: 0; top: calc(20% + 225px); z-index: 10; padding: 0 2rem; text-align: center; }
+.swap-enter-active { transition: opacity 0.3s ease, filter 0.3s ease; }
+.swap-leave-active { transition: opacity 0.15s ease, filter 0.15s ease; }
+.swap-enter-from, .swap-leave-to { opacity: 0; filter: blur(6px); }
 .fade-enter-active { transition: opacity 0.6s ease; }
 .fade-leave-active { transition: opacity 0.25s ease; position: absolute; }
 .fade-enter-from, .fade-leave-to { opacity: 0; }
