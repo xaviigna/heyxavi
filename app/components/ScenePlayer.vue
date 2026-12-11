@@ -1,0 +1,306 @@
+<script setup lang="ts">
+// Renders a Scene with three.js and plays one step at a time.
+// The parent drives `step`; tapping a part emits `part` with its name.
+import * as THREE from 'three'
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js'
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
+import type { Scene, SceneOp, ScenePart } from '~/utils/scene'
+
+const props = defineProps<{ scene: Scene; step: number }>()
+const emit = defineEmits<{ part: [name: string] }>()
+
+const host = ref<HTMLDivElement>()
+const ink = ref<SVGSVGElement>()
+
+type Tick = (t: number, dt: number) => void
+let renderer: THREE.WebGLRenderer, labels: CSS2DRenderer, composer: EffectComposer
+let world: THREE.Scene, camera: THREE.PerspectiveCamera, controls: OrbitControls
+let parts = new Map<string, THREE.Object3D>()
+let ticks: Tick[] = []
+let camGoal: THREE.Vector3 | null = null
+let fit = { center: new THREE.Vector3(), dist: 10 }
+let focus: THREE.Object3D | null = null
+let circle: SVGPathElement | null = null
+let playedUpTo = -1
+const clock = new THREE.Clock()
+
+function makePart(p: ScenePart): THREE.Object3D {
+  const [w = 1, h = 1, d = 1] = p.size
+  let obj: THREE.Object3D
+  if (p.shape === 'label') {
+    const el = document.createElement('div')
+    el.className = 'hx-label'
+    el.textContent = p.name
+    obj = new CSS2DObject(el)
+  } else if (p.shape === 'anchor') {
+    obj = new THREE.Object3D()
+  } else {
+    const geo = {
+      box: () => new THREE.BoxGeometry(w, h, d),
+      sphere: () => new THREE.SphereGeometry(w, 40, 20),
+      cylinder: () => new THREE.CylinderGeometry(w / 2, w / 2, h, 40),
+      cone: () => new THREE.ConeGeometry(w / 2, h, 40),
+      torus: () => new THREE.TorusGeometry(w, Math.max(0.06, h * 0.15), 16, 64),
+      ring: () => new THREE.TorusGeometry(w, 0.05, 8, 96),
+    }[p.shape]()
+    obj = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: p.color, metalness: 0.2, roughness: 0.4 }))
+  }
+  obj.position.fromArray(p.pos)
+  obj.userData = { part: p, base: obj.position.clone() }
+  obj.visible = p.visible
+  return obj
+}
+
+function addFlow(from: THREE.Object3D, to: THREE.Object3D, color: string) {
+  const n = 48
+  const pos = new Float32Array(n * 3)
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+  const pts = new THREE.Points(geo, new THREE.PointsMaterial({ color, size: 0.16, transparent: true, opacity: 0.95, depthWrite: false }))
+  world.add(pts)
+  const phase = Array.from({ length: n }, (_, i) => i / n)
+  const jitter = Array.from({ length: n * 3 }, () => (Math.random() - 0.5) * 0.3)
+  const a = new THREE.Vector3(), b = new THREE.Vector3()
+  ticks.push((t) => {
+    from.getWorldPosition(a); to.getWorldPosition(b)
+    for (let i = 0; i < n; i++) {
+      const k = (phase[i]! + t * 0.4) % 1
+      pos[i * 3] = a.x + (b.x - a.x) * k + jitter[i * 3]!
+      pos[i * 3 + 1] = a.y + (b.y - a.y) * k + jitter[i * 3 + 1]! + Math.sin(k * Math.PI) * 0.4
+      pos[i * 3 + 2] = a.z + (b.z - a.z) * k + jitter[i * 3 + 2]!
+    }
+    geo.attributes.position!.needsUpdate = true
+  })
+}
+
+function runOp(op: SceneOp) {
+  if (op.op === 'camera') {
+    if (!op.to) return
+    const v = new THREE.Vector3(...op.to)
+    // keep the whole model in view: never closer than 70% of the fitted distance
+    const off = v.clone().sub(fit.center)
+    if (off.length() < fit.dist * 0.7) off.setLength(fit.dist * 0.85)
+    camGoal = fit.center.clone().add(off)
+    return
+  }
+  const o = parts.get(op.target)
+  if (!o) return
+  const mat = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined
+  switch (op.op) {
+    case 'show':
+      o.visible = true
+      o.scale.setScalar(0.01)
+      ticks.push(() => o.scale.lerp(new THREE.Vector3(1, 1, 1), 0.12))
+      break
+    case 'hide': o.visible = false; break
+    case 'move': {
+      if (!op.to) break
+      const goal = new THREE.Vector3(...op.to)
+      ticks.push(() => { o.position.lerp(goal, 0.05); o.userData.base.copy(o.position) })
+      break
+    }
+    case 'spin': {
+      const [x, y, z] = op.to ?? [0, 1, 0]
+      ticks.push((_t, dt) => { o.rotation.x += x * dt; o.rotation.y += y * dt; o.rotation.z += z * dt })
+      break
+    }
+    case 'oscillate': {
+      const [x, y, z] = op.to ?? [0, 0.5, 0]
+      ticks.push((t) => {
+        const k = Math.sin(t * 4), b = o.userData.base as THREE.Vector3
+        o.position.set(b.x + x * k, b.y + y * k, b.z + z * k)
+      })
+      break
+    }
+    case 'pulse':
+      if (mat) {
+        mat.emissive = new THREE.Color(o.userData.part.color)
+        ticks.push((t) => { mat.emissiveIntensity = 0.35 + 0.45 * Math.sin(t * 5) })
+      }
+      break
+    case 'color': if (mat && op.target2) mat.color.set(op.target2); break
+    case 'flow': {
+      const to = op.target2 ? parts.get(op.target2) : undefined
+      if (to) addFlow(o, to, o.userData.part.color)
+      break
+    }
+  }
+}
+
+// --- hand-drawn circle around the focused part (SVG over the canvas) ---
+function screenBox(o: THREE.Object3D) {
+  const W = host.value!.clientWidth, H = host.value!.clientHeight
+  const toScreen = (v: THREE.Vector3) => { v.project(camera); return [(v.x + 1) / 2 * W, (1 - v.y) / 2 * H] as const }
+  if (!(o as THREE.Mesh).isMesh) {
+    const [x, y] = toScreen(o.getWorldPosition(new THREE.Vector3()))
+    return { cx: x, cy: y, rx: 44, ry: 30 }
+  }
+  const b = new THREE.Box3().setFromObject(o), xs: number[] = [], ys: number[] = []
+  for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) {
+    const [sx, sy] = toScreen(new THREE.Vector3(x, y, z)); xs.push(sx); ys.push(sy)
+  }
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys)
+  return { cx: (minX + maxX) / 2, cy: (minY + maxY) / 2, rx: Math.max(30, (maxX - minX) / 2 + 14), ry: Math.max(30, (maxY - minY) / 2 + 14) }
+}
+function wobbly({ cx, cy, rx, ry }: { cx: number; cy: number; rx: number; ry: number }) {
+  let d = ''
+  for (let i = 0; i <= 64; i++) {
+    const t = i / 64 * Math.PI * 2.15 - 0.4
+    const w = 1 + 0.06 * Math.sin(t * 2) + 0.04 * Math.sin(t * 3 + 1) + 0.05 * (i / 64)
+    d += `${i ? 'L' : 'M'}${(cx + Math.cos(t) * rx * w).toFixed(1)} ${(cy + Math.sin(t) * ry * w).toFixed(1)}`
+  }
+  return d
+}
+function setFocus(id: string | null) {
+  ink.value!.innerHTML = ''
+  circle = null
+  focus = id ? parts.get(id) ?? null : null
+  if (!focus) return
+  circle = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  ink.value!.appendChild(circle)
+  circle.setAttribute('d', wobbly(screenBox(focus)))
+  const len = circle.getTotalLength()
+  circle.style.strokeDasharray = `${len}`
+  circle.animate([{ strokeDashoffset: len }, { strokeDashoffset: 0 }], { duration: 650, easing: 'ease-out', fill: 'forwards' })
+}
+
+function build(scene: Scene) {
+  for (const o of parts.values()) world.remove(o)
+  world.children.filter((c) => (c as THREE.Points).isPoints).forEach((c) => world.remove(c))
+  labels.domElement.innerHTML = ''
+  parts = new Map()
+  ticks = []
+  camGoal = null
+  playedUpTo = -1
+  for (const p of scene.parts) {
+    const o = makePart(p)
+    parts.set(p.id, o)
+    world.add(o)
+  }
+  // fit camera to every part (including ones revealed later)
+  const box = new THREE.Box3()
+  for (const p of scene.parts) {
+    const r = Math.max(0.3, ...p.size.map(Math.abs)) / 2
+    const c = new THREE.Vector3(...p.pos)
+    box.expandByPoint(c.clone().addScalar(r)); box.expandByPoint(c.clone().subScalar(r))
+  }
+  const center = box.getCenter(new THREE.Vector3())
+  const radius = Math.max(1, box.getSize(new THREE.Vector3()).length() / 2)
+  const aspect = camera.aspect
+  const dist = radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.max(0.85, 0.8 / aspect)
+  fit = { center, dist }
+  controls.target.copy(center)
+  camera.position.set(center.x + dist * 0.25, center.y + dist * 0.2, center.z + dist)
+  playTo(props.step)
+}
+
+function playTo(step: number) {
+  const steps = props.scene.steps
+  for (let i = playedUpTo + 1; i <= step && i < steps.length; i++) steps[i]!.ops.forEach(runOp)
+  playedUpTo = Math.max(playedUpTo, step)
+  setFocus(steps[step]?.focus ?? null)
+}
+
+// tap (not drag) on a part -> ask about it
+let down: [number, number] | null = null
+const ray = new THREE.Raycaster()
+function onDown(e: PointerEvent) { down = [e.clientX, e.clientY]; controls.autoRotate = false }
+function onUp(e: PointerEvent) {
+  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6) return
+  const r = renderer.domElement.getBoundingClientRect()
+  ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera)
+  const meshes = [...parts.values()].filter((o) => (o as THREE.Mesh).isMesh && o.visible)
+  const hit = ray.intersectObjects(meshes, false)[0]
+  if (!hit) return
+  const id = [...parts.entries()].find(([, o]) => o === hit.object)?.[0]
+  if (id) { setFocus(id); emit('part', hit.object.userData.part.name) }
+}
+
+function resize() {
+  const W = host.value!.clientWidth, H = host.value!.clientHeight
+  camera.aspect = W / H
+  camera.updateProjectionMatrix()
+  renderer.setSize(W, H)
+  labels.setSize(W, H)
+  composer.setSize(W, H)
+}
+
+onMounted(() => {
+  const el = host.value!
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false })
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
+  renderer.toneMapping = THREE.ACESFilmicToneMapping
+  el.appendChild(renderer.domElement)
+  labels = new CSS2DRenderer()
+  Object.assign(labels.domElement.style, { position: 'absolute', inset: '0', pointerEvents: 'none' })
+  el.appendChild(labels.domElement)
+
+  world = new THREE.Scene()
+  world.background = new THREE.Color('#0b0d12')
+  world.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture
+  camera = new THREE.PerspectiveCamera(45, 1, 0.1, 500)
+  controls = new OrbitControls(camera, renderer.domElement)
+  controls.enableDamping = true
+  controls.autoRotate = true
+  controls.autoRotateSpeed = 0.6
+
+  composer = new EffectComposer(renderer)
+  composer.addPass(new RenderPass(world, camera))
+  composer.addPass(new UnrealBloomPass(new THREE.Vector2(256, 256), 0.55, 0.5, 0.85))
+  composer.addPass(new OutputPass())
+
+  resize()
+  build(props.scene)
+  renderer.domElement.addEventListener('pointerdown', onDown)
+  renderer.domElement.addEventListener('pointerup', onUp)
+  window.addEventListener('resize', resize)
+
+  renderer.setAnimationLoop(() => {
+    const dt = clock.getDelta(), t = clock.elapsedTime
+    for (const f of ticks) f(t, dt)
+    if (camGoal) camera.position.lerp(camGoal, 0.03)
+    controls.update()
+    if (focus && circle) circle.setAttribute('d', wobbly(screenBox(focus)))
+    composer.render()
+    labels.render(world, camera)
+  })
+})
+
+watch(() => props.scene, (s) => build(s))
+watch(() => props.step, (s) => playTo(s))
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', resize)
+  renderer?.setAnimationLoop(null)
+  renderer?.dispose()
+})
+</script>
+
+<template>
+  <div ref="host" class="relative h-full w-full overflow-hidden touch-none">
+    <svg ref="ink" class="hx-ink pointer-events-none absolute inset-0 z-10 h-full w-full" />
+  </div>
+</template>
+
+<style>
+.hx-label {
+  color: #fff;
+  font-size: 12px;
+  background: rgb(0 0 0 / 0.55);
+  padding: 2px 7px;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.hx-ink path {
+  fill: none;
+  stroke: #ffd84d;
+  stroke-width: 3.5;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 6px rgb(255 216 77 / 0.55));
+}
+</style>
