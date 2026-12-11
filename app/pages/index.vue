@@ -230,7 +230,7 @@ const latest = computed(() => items.value[0])
     </Transition>
 
     <header class="absolute inset-x-0 top-0 z-20 flex items-center justify-between px-5 pt-[max(1rem,env(safe-area-inset-top))]">
-      <button class="hx-logo" aria-label="heyxavi home" @click="close"><span class="hx-badge">hey</span><span class="hx-logo-rest">xavi</span></button>
+      <button class="hx-logo" aria-label="heyxavi home" @click="close"><img src="/hey-mark.svg" alt="hey" class="hx-badge"><span class="hx-logo-rest">xavi</span></button>
       <button v-if="mode === 'playing'" class="hx-ghost" aria-label="Close" @click="close">
         <UIcon name="i-lucide-x" class="size-5" />
       </button>
@@ -320,14 +320,9 @@ const latest = computed(() => items.value[0])
   font-family: 'Inter Tight', 'Inter', system-ui, sans-serif;
 }
 .hx-display { font-weight: 700; letter-spacing: -0.035em; color: var(--hx-ink); }
-.hx-logo { display: inline-flex; align-items: center; gap: 3px; font-weight: 700; font-size: 22px; letter-spacing: -0.04em; color: var(--hx-ink); }
-.hx-badge {
-  display: inline-grid; place-items: center; height: 32px; padding: 0 9px 2px; border-radius: 10px;
-  color: #fff; background: linear-gradient(160deg, #7b72ff, #5b5bf6 55%, #4a3fe0);
-  box-shadow: 0 6px 16px rgb(91 91 246 / 0.35), inset 0 1px 0 rgb(255 255 255 / 0.35);
-  transform: rotate(-4deg);
-}
-.hx-logo-rest { padding-left: 2px; }
+.hx-logo { display: inline-flex; align-items: center; gap: 2px; font-weight: 700; font-size: 22px; line-height: 1; letter-spacing: -0.04em; color: var(--hx-ink); }
+.hx-badge { height: 46px; width: auto; transform: rotate(-5deg); filter: drop-shadow(0 6px 12px rgb(91 91 246 / 0.35)); }
+.hx-logo-rest { font-family: 'Gochi Hand', 'Comic Sans MS', cursive; font-weight: 400; font-size: 34px; letter-spacing: 0; padding-left: 6px; transform: rotate(-3deg) translateY(1px); }
 .hx-orb-wrap { transform: translateX(-50%); transition: top 0.9s cubic-bezier(.2,.8,.2,1); }
 .hx-pill {
   height: 60px;
